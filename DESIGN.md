@@ -11,7 +11,7 @@ A macOS menu bar app plus a desktop pet that:
 2. auto-schedules my tasks into my calendar around my fixed events, and
 3. keeps me from burning out, using a little pixel version of me whose stats (energy, hunger, …) reflect how my day is going.
 
-**End vision:** a *proactive* app. I tell it what I have to do; it makes the plan for me, puts it in my Google Calendar, and keeps it up to date as things change. A cute pet companion motivates me ("Up next: 15-122 lab at 3pm 💪") without guilt.
+**End vision:** a *proactive* app. I tell it what I have to do; it makes the plan for me, puts it in my Google Calendar, and keeps it up to date as things change. A cute pet companion motivates me ("Up next: 15-150 lab at 7pm 💪") without guilt.
 
 
 ## 2. Goals / non-goals
