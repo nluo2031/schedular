@@ -1,9 +1,14 @@
 import SwiftUI
 import PetCore
 
-/// Compact "add a task" form. Enter in any field submits.
+/// Compact task form. Enter in any field submits.
+/// `AddTaskForm()` adds a new task; `AddTaskForm(editing: task, onDone:)` edits that task's
+/// fields in place (never its sessions or override) and calls `onDone` on save or cancel.
 struct AddTaskForm: View {
     @Environment(Store.self) private var store
+
+    private var editing: PetTask?
+    private var onDone: (() -> Void)?
 
     @State private var title = ""
     @State private var guess = ""
@@ -14,6 +19,20 @@ struct AddTaskForm: View {
     @State private var due = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
     @State private var hint: String?
 
+    init() {}
+
+    init(editing task: PetTask, onDone: @escaping () -> Void) {
+        editing = task
+        self.onDone = onDone
+        _title = State(initialValue: task.title)
+        _guess = State(initialValue: Fmt.duration(task.guessMinutes))
+        _tags = State(initialValue: task.tags.joined(separator: ", "))
+        _difficulty = State(initialValue: task.difficulty)
+        _isRecurring = State(initialValue: task.isRecurring)
+        _hasDue = State(initialValue: task.due != nil)
+        if let d = task.due { _due = State(initialValue: d) }
+    }
+
     private var parsedGuess: Double? { Fmt.parseMinutes(guess) }
     private var canSubmit: Bool {
         !title.trimmingCharacters(in: .whitespaces).isEmpty && parsedGuess != nil
@@ -21,7 +40,9 @@ struct AddTaskForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Add task").font(.caption).foregroundStyle(.secondary)
+            if editing == nil {
+                Text("Add task").font(.caption).foregroundStyle(.secondary)
+            }
             TextField("Title", text: $title)
             HStack(spacing: 6) {
                 TextField("Guess (45, 1h30)", text: $guess)
@@ -47,8 +68,10 @@ struct AddTaskForm: View {
                         .datePickerStyle(.compact)
                 }
                 Spacer()
-                Button("Add", action: submit)
-                    .keyboardShortcut(.defaultAction)
+                if let onDone { Button("Cancel", action: onDone) }
+                Button(editing == nil ? "Add" : "Save", action: submit)
+                    // Only the add form claims Return-as-default; the edit form submits via onSubmit.
+                    .keyboardShortcut(editing == nil ? .defaultAction : nil)
                     .disabled(!canSubmit)
             }
             if let hint {
@@ -66,6 +89,15 @@ struct AddTaskForm: View {
         guard !cleanTitle.isEmpty else { hint = "Give it a name first."; return }
         guard let minutes = parsedGuess else {
             hint = "Add a rough guess — like 45, 90 or 1h30."
+            return
+        }
+        if let task = editing {
+            // The field shows a rounded guess; keep the exact old value if it wasn't touched.
+            let kept = guess == Fmt.duration(task.guessMinutes) ? task.guessMinutes : minutes
+            store.updateTask(taskID: task.id, title: cleanTitle, guessMinutes: kept,
+                             tags: Fmt.parseTags(tags), difficulty: difficulty,
+                             due: hasDue ? due : nil, isRecurring: isRecurring)
+            onDone?()
             return
         }
         store.addTask(title: cleanTitle, guessMinutes: minutes, tags: Fmt.parseTags(tags),

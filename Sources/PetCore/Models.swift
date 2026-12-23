@@ -20,6 +20,10 @@ public struct PetTask: Codable, Identifiable, Hashable, Sendable {
     public var isRecurring: Bool
     public var createdAt: Date
     public var completedAt: Date?
+    /// Notion page this task was imported from (§8b). nil = an app-only task.
+    public var notionPageID: String?
+    /// "Approx Hours Left" as last seen in Notion, to notice when I change it there.
+    public var notionHoursLeft: Double?
 
     public init(id: UUID = UUID(), title: String, tags: [String] = [], guessMinutes: Double,
                 overrideMinutes: Double? = nil, difficulty: Difficulty = .hard, due: Date? = nil,
@@ -92,6 +96,10 @@ public struct AppData: Codable, Sendable {
     /// Hours of the day I usually eat (12.5 = 12:30). Hunger resets at these times unless I log
     /// a meal myself. nil = use the defaults. Optional for old data files.
     public var assumedMealHours: [Double]?
+    /// "Change default" overrides: minutes for a recurring task, keyed by normalized title.
+    /// Applies to every open and future instance with that title. Changes the prediction only,
+    /// never training data. Optional for old data files.
+    public var recurringDefaults: [String: Double]?
 
     public static let defaultMealHours: [Double] = [12.5, 18.5]
 
@@ -123,7 +131,8 @@ public enum PredictionSource: String, Sendable {
     case multiplier    // blended per-tag multiplier
     case regression    // global log-regression + tag offset
     case recurring     // average of last 3 actuals of same recurring task
-    case override      // user's manual override
+    case override      // user's manual override, just this once (this task only)
+    case recurringDefault // user's "change default" for a recurring title
 }
 
 public struct Prediction: Sendable, Equatable {

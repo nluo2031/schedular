@@ -35,6 +35,7 @@ struct MenuPanel: View {
                 CheckInSection()
                 Divider()
                 CalendarSection()
+                NotionSection()
                 PlanSettingsSection()
                 Divider()
                 Footer()
@@ -80,6 +81,7 @@ struct MainWindowContent: View {
                     AddTaskForm()
                     Divider()
                     CalendarSection()
+                    NotionSection()
                     PlanSettingsSection()
                     Divider()
                     Footer()
@@ -209,7 +211,10 @@ struct TaskRow: View {
 
     @State private var editingOverride = false
     @State private var overrideText = ""
+    /// Recurring tasks only: false = just this once, true = change the default for this title.
+    @State private var overrideAsDefault = false
     @State private var confirmingDelete = false
+    @State private var editingTask = false
 
     var body: some View {
         let running = store.activeSession?.taskID == task.id
@@ -231,12 +236,26 @@ struct TaskRow: View {
                 }
                 .help("Done")
                 Menu {
+                    // Notion owns imported tasks' fields; an edit here would be undone on sync.
+                    if task.notionPageID == nil {
+                        Button("Edit…") { editingTask = true }
+                        Divider()
+                    }
                     Button("Set override…") {
-                        overrideText = task.overrideMinutes.map(Fmt.duration) ?? ""
+                        // Start on whichever kind is active (the per-task override wins).
+                        let def = store.recurringDefault(for: task)
+                        overrideAsDefault = task.overrideMinutes == nil && def != nil
+                        overrideText = (task.overrideMinutes ?? def).map(Fmt.duration) ?? ""
                         editingOverride = true
                     }
-                    Button("Clear override") { store.setOverride(taskID: task.id, minutes: nil) }
-                        .disabled(task.overrideMinutes == nil)
+                    Button(task.isRecurring ? "Clear just-this-once" : "Clear override") {
+                        store.setOverride(taskID: task.id, minutes: nil)
+                    }
+                    .disabled(task.overrideMinutes == nil)
+                    if task.isRecurring {
+                        Button("Clear default") { store.setRecurringDefault(taskID: task.id, minutes: nil) }
+                            .disabled(store.recurringDefault(for: task) == nil)
+                    }
                     Divider()
                     Button("Delete…") { confirmingDelete = true }
                 } label: {
@@ -250,6 +269,11 @@ struct TaskRow: View {
 
             Text(detailLine).font(.caption).foregroundStyle(.secondary).lineLimit(2)
 
+            if editingTask {
+                AddTaskForm(editing: task) { editingTask = false }
+                    .padding(6)
+                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+            }
             if editingOverride { overrideEditor }
             if confirmingDelete { deleteConfirm }
         }
@@ -264,8 +288,10 @@ struct TaskRow: View {
         if !task.tags.isEmpty { parts.append(task.tags.joined(separator: ", ")) }
         if let due = task.due { parts.append(Fmt.due(due, now: now)) }
         let p = store.prediction(for: task, now: now)
-        if let o = task.overrideMinutes {
-            parts.append("You set: \(Fmt.duration(o)) · App predicts: \(Fmt.duration(p.appMinutes))")
+        if p.source == .override || p.source == .recurringDefault {
+            // Recurring tasks have two kinds of override, so say which one is active.
+            let kind = task.isRecurring ? " (\(Fmt.source(p.source)))" : ""
+            parts.append("You set: \(Fmt.duration(p.minutes))\(kind) · App predicts: \(Fmt.duration(p.appMinutes))")
         } else {
             parts.append("Plan: \(Fmt.duration(p.minutes)) (\(Fmt.source(p.source)))")
         }
@@ -275,20 +301,38 @@ struct TaskRow: View {
     }
 
     private var overrideEditor: some View {
-        HStack(spacing: 6) {
-            TextField("e.g. 1h30", text: $overrideText)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit(saveOverride)
-            Button("Save", action: saveOverride)
-                .disabled(Fmt.parseMinutes(overrideText) == nil)
-            Button("Cancel") { editingOverride = false }
+        VStack(alignment: .leading, spacing: 4) {
+            if task.isRecurring {
+                Picker("Kind", selection: $overrideAsDefault) {
+                    Text("Just this once").tag(false)
+                    Text("Change default").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                if overrideAsDefault {
+                    Text("For every “\(task.title)”, now and later")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            HStack(spacing: 6) {
+                TextField("e.g. 1h30", text: $overrideText)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(saveOverride)
+                Button("Save", action: saveOverride)
+                    .disabled(Fmt.parseMinutes(overrideText) == nil)
+                Button("Cancel") { editingOverride = false }
+            }
         }
         .controlSize(.small)
     }
 
     private func saveOverride() {
         guard let m = Fmt.parseMinutes(overrideText) else { return }
-        store.setOverride(taskID: task.id, minutes: m)
+        if task.isRecurring && overrideAsDefault {
+            store.setRecurringDefault(taskID: task.id, minutes: m)
+        } else {
+            store.setOverride(taskID: task.id, minutes: m)
+        }
         editingOverride = false
     }
 
@@ -311,6 +355,8 @@ struct CheckInSection: View {
 
     @State private var confirmation: String?
     @State private var confirmationID = 0
+    /// The check-in the Undo button would remove (nil = no Undo shown).
+    @State private var undoCheckIn: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -319,8 +365,7 @@ struct CheckInSection: View {
                 Spacer()
                 ForEach(1...5, id: \.self) { rating in
                     Button("\(rating)") {
-                        store.logEnergy(rating: rating)
-                        confirm("Energy \(rating) noted")
+                        confirm("Energy \(rating) noted", undo: store.logEnergy(rating: rating))
                     }
                     .frame(minWidth: 26)
                 }
@@ -332,31 +377,45 @@ struct CheckInSection: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Menu("Fix") {
-                    Button("🍽 I just ate") { store.log(.meal); confirm("Yum, noted") }
-                    Button("☕️ I took a break") { store.log(.breakTaken); confirm("Enjoy the break") }
-                    Button("☀️ I just woke up") { store.log(.wokeUp); confirm("Good morning!") }
+                    Button("🍽 I just ate") { confirm("Yum, noted", undo: store.log(.meal)) }
+                    Button("☕️ I took a break") { confirm("Enjoy the break", undo: store.log(.breakTaken)) }
+                    Button("☀️ I just woke up") { confirm("Good morning!", undo: store.log(.wokeUp)) }
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
             }
             // Fixed-height slot so the panel doesn't jump when the message appears.
-            Text(confirmation ?? " ")
-                .font(.caption)
-                .foregroundStyle(.green)
-                .animation(.easeInOut(duration: 0.2), value: confirmation)
+            HStack(spacing: 6) {
+                Text(confirmation ?? " ")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+                Spacer()
+                if let id = undoCheckIn {
+                    Button("Undo") {
+                        store.removeCheckIn(id: id)
+                        confirm("Undone")
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                }
+            }
+            .frame(height: 16)
+            .animation(.easeInOut(duration: 0.2), value: confirmation)
         }
         .controlSize(.small)
     }
 
-    private func confirm(_ message: String) {
+    /// Shows the message; with `undo`, also an Undo button for that check-in for 10 seconds.
+    private func confirm(_ message: String, undo checkInID: UUID? = nil) {
         ticker.refresh()
         confirmationID += 1
         let id = confirmationID
         confirmation = "✓ " + message
+        undoCheckIn = checkInID
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(1.8))
+            try? await Task.sleep(for: .seconds(checkInID == nil ? 1.8 : 10))
             // Only clear if no newer tap replaced the message meanwhile.
-            if confirmationID == id { confirmation = nil }
+            if confirmationID == id { confirmation = nil; undoCheckIn = nil }
         }
     }
 }

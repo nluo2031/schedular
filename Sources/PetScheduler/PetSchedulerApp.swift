@@ -19,6 +19,7 @@ struct PetSchedulerApp: App {
                 .environment(appDelegate.ticker)
                 .environment(appDelegate.pet)
                 .environment(appDelegate.calendar)
+                .environment(appDelegate.notion)
         }
         .windowResizability(.contentSize)
 
@@ -30,6 +31,7 @@ struct PetSchedulerApp: App {
                 .environment(appDelegate.ticker)
                 .environment(appDelegate.pet)
                 .environment(appDelegate.calendar)
+                .environment(appDelegate.notion)
         } label: {
             MenuBarLabel(store: appDelegate.store, ticker: appDelegate.ticker,
                          appDelegate: appDelegate)
@@ -47,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let ticker = Ticker()
     lazy var pet = DesktopPetController(store: store, ticker: ticker)
     lazy var calendar = CalendarService(store: store)
+    lazy var notion = NotionService(store: store)
     lazy var idle = IdleMonitor(store: store)
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -60,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pet.restore()
         // Only starts reading/writing if access was granted earlier; never shows a prompt.
         calendar.start()
+        notion.start()   // only if a Notion database was connected before
         idle.start()
     }
 

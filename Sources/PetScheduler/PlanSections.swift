@@ -139,22 +139,135 @@ struct CalendarSection: View {
                 Button("Connect Google Calendar") {
                     Task { await calendar.connect() }
                 }
-                Text("Add Google in System Settings → Internet Accounts first")
+                Text("Tip: add your Google account in the Calendar app first (Settings → Accounts)")
                     .font(.caption).foregroundStyle(.secondary)
             case .denied:
                 Text("Calendar access is off.").font(.callout)
                 Button("Open Privacy Settings…") { calendar.openPrivacySettings() }
             case .granted:
+                if !calendar.hasSyncedAccount {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("**No Google account on this Mac**, so your plan can't reach Google Calendar.")
+                        Text("Add it: **Calendar app → Settings → Accounts → +** → Google, and tick Calendars. If the Google sign-in page won't load, set **Safari** as your default browser for a minute (Desktop & Dock → Default web browser).")
+                        Button("Open Internet Accounts…") { calendar.openInternetAccounts() }
+                    }
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+                    .padding(6).background(.yellow.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
+                }
                 Toggle("Put my plan in Google Calendar", isOn: Binding(
                     get: { calendar.writeEnabled },
                     set: { calendar.setWriteEnabled($0) }))
                     .toggleStyle(.switch)
+                if calendar.writeEnabled && !calendar.planCalendars.isEmpty {
+                    Picker("Plan goes to", selection: Binding(
+                        get: { calendar.planCalendarID ?? "" },
+                        set: { calendar.setPlanCalendar($0) })) {
+                        if calendar.planCalendarID == nil { Text("Choose…").tag("") }
+                        ForEach(calendar.planCalendars) { c in
+                            Text("\(c.title) · \(c.sourceTitle)").tag(c.id)
+                        }
+                    }
+                    Text("A calendar just for the plan is tidiest. The app only ever changes events it made.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if calendar.hasSyncedAccount && calendar.planIsLocalOnly {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("This calendar isn't in your Google account, so the plan won't show in Google Calendar. Create a calendar there (any name, e.g. \"Pet Scheduler\"), wait a minute, then pick it above.")
+                            Button("Create one in Google Calendar ↗") { calendar.openCreateGoogleCalendar() }
+                        }
+                        .font(.caption).fixedSize(horizontal: false, vertical: true)
+                        .padding(6).background(.yellow.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
                 if let status = calendar.syncStatus {
                     Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
         }
         .controlSize(.small)
+    }
+}
+
+// MARK: - Notion import (§8b)
+
+struct NotionSection: View {
+    @Environment(NotionService.self) private var notion
+    @State private var token = ""
+    @State private var databases: [NotionImport.Database] = []
+    @State private var chosenID = ""
+    @State private var error: String?
+    @State private var busy = false
+    @State private var showingSetup = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Notion").font(.caption).foregroundStyle(.secondary)
+            if notion.isConnected {
+                HStack {
+                    Button(notion.isSyncing ? "Syncing…" : "Sync now") { Task { await notion.sync() } }
+                        .disabled(notion.isSyncing)
+                    Button("Disconnect") { notion.disconnect() }
+                }
+                if let s = notion.status {
+                    Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+            } else if showingSetup {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("**1. Get an API key.** Click below, then **New integration** → pick your workspace → **Save**. Copy the key (starts with `ntn_`).")
+                    Link("Open Notion integrations ↗", destination: URL(string: "https://www.notion.so/profile/integrations")!)
+                    Text("**2. Let it see your tasks.** Open your task database in Notion → **•••** (top right) → **Connections** → add the integration you just made.")
+                    Text("**3. Paste the key** and press **Find my databases**.")
+                }
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                SecureField("Notion API key (ntn_…)", text: $token)
+                    .onSubmit(findDatabases)
+                if databases.isEmpty {
+                    HStack {
+                        Button(busy ? "Looking…" : "Find my databases", action: findDatabases).disabled(busy)
+                        Button("Cancel", action: reset)
+                    }
+                } else {
+                    Picker("Tasks are in", selection: $chosenID) {
+                        ForEach(databases) { Text($0.title).tag($0.id) }
+                    }
+                    HStack {
+                        Button(busy ? "Connecting…" : "Connect") {
+                            busy = true
+                            Task {
+                                error = await notion.connect(token: token, databaseID: chosenID)
+                                busy = false
+                                if error == nil { reset() }
+                            }
+                        }
+                        .disabled(busy || chosenID.isEmpty)
+                        Button("Cancel", action: reset)
+                    }
+                }
+                if let error { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            } else {
+                Button("Import tasks from Notion…") { showingSetup = true }
+            }
+        }
+        .textFieldStyle(.roundedBorder)
+        .controlSize(.small)
+    }
+
+    private func findDatabases() {
+        busy = true; error = nil
+        Task {
+            switch await notion.findDatabases(token: token) {
+            case .success(let dbs):
+                databases = dbs
+                // Guess the task database: one named like "task", else the first.
+                chosenID = (dbs.first { $0.title.lowercased().contains("task") } ?? dbs[0]).id
+            case .failure(let e):
+                error = e.message
+            }
+            busy = false
+        }
+    }
+
+    private func reset() {
+        token = ""; databases = []; chosenID = ""; error = nil; busy = false; showingSetup = false
     }
 }
 

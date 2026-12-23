@@ -4,8 +4,9 @@ import Foundation
 ///
 /// Order of precedence for the app's own prediction:
 ///   recurring → calibration → regression → multiplier → 1.5× fallback.
-/// A manual override replaces what gets scheduled but never the app's prediction
-/// (and never the training data: overrides are not read anywhere below).
+/// What gets scheduled: per-task override > recurring default > the app's prediction.
+/// Overrides and defaults replace what gets scheduled but never the app's prediction
+/// (and never the training data: History doesn't read them).
 public enum Estimator {
     /// Partial-pooling strength: a tag needs about `k` finished tasks before its own
     /// data counts as much as the global prior.
@@ -32,7 +33,16 @@ public enum Estimator {
         if let o = task.overrideMinutes {
             return Prediction(minutes: o, source: .override, appMinutes: app)
         }
+        if let d = recurringDefault(task: task, data: data) {
+            return Prediction(minutes: d, source: .recurringDefault, appMinutes: app)
+        }
         return Prediction(minutes: app, source: source, appMinutes: app)
+    }
+
+    /// My "change default" duration for this task's title. Recurring tasks only, matched by
+    /// normalized title like the recurring branch below.
+    public static func recurringDefault(task: PetTask, data: AppData) -> Double? {
+        task.isRecurring ? data.recurringDefaults?[normalize(task.title)] : nil
     }
 
     static func appPrediction(task: PetTask, data: AppData, history: History,

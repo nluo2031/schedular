@@ -64,7 +64,8 @@ enum Fmt {
         case .multiplier: "learned"
         case .regression: "regression"
         case .recurring: "recent avg"
-        case .override: "you set"
+        case .override: "just this once"
+        case .recurringDefault: "your default"
         }
     }
 

@@ -37,6 +37,8 @@ final class CalendarService {
         static let busyChoiceMade = "calendar.busyChoiceMade"
         static let writePlan = "calendar.writePlan"
         static let petCalendarID = "calendar.petCalendarID"
+        /// true = I chose the plan calendar in the picker; never auto-switch away from it.
+        static let petCalendarPicked = "calendar.petCalendarPicked"
     }
 
     private(set) var access: Access
@@ -44,6 +46,18 @@ final class CalendarService {
     private(set) var syncStatus: String?
     private(set) var calendars: [CalendarChoice] = []
     private(set) var writeEnabled: Bool
+    /// Calendars the plan could be written to (picker), and where it's going right now.
+    private(set) var planCalendars: [CalendarChoice] = []
+    private(set) var planCalendarID: String?
+    /// e.g. "Pet Scheduler · you@andrew.cmu.edu"
+    private(set) var planCalendarLabel: String?
+    /// false = only iCloud / On My Mac: nothing will reach Google Calendar.
+    private(set) var hasSyncedAccount = true
+    /// The plan goes to a calendar that isn't in a synced (Google/Exchange) account.
+    var planIsLocalOnly: Bool {
+        guard let id = planCalendarID, let c = eventStore.calendar(withIdentifier: id) else { return false }
+        return !isGoogle(c.source)
+    }
 
     @ObservationIgnored private let store: Store
     /// One EKEventStore for the app's lifetime: it's expensive to create, and objects fetched
@@ -161,7 +175,7 @@ final class CalendarService {
 
         // EventKit expands recurring events into one EKEvent per occurrence in the range.
         let predicate = eventStore.predicateForEvents(withStart: startOfToday, end: end, calendars: busy)
-        return eventStore.events(matching: predicate).map { ev in
+        return eventStore.events(matching: predicate).filter { !Self.isOurs($0) }.map { ev in
             // Occurrences of a recurring event share one eventIdentifier, so add the start time
             // to keep ids unique (SwiftUI lists and diffing need that).
             let base = ev.eventIdentifier ?? ev.calendarItemIdentifier
@@ -174,8 +188,14 @@ final class CalendarService {
 
     // MARK: - Which calendars are busy
 
+    /// A calendar meant only for the plan ("Pet Scheduler", or a near-miss like "pet schedular").
+    /// Hidden from the busy list. The plan can also go to any other calendar (picker).
+    static func looksLikePetCalendar(_ title: String) -> Bool {
+        title.lowercased().filter(\.isLetter).hasPrefix("petsched")
+    }
+
     private func isPetCalendar(_ c: EKCalendar) -> Bool {
-        c.calendarIdentifier == defaults.string(forKey: Keys.petCalendarID) || c.title == Self.petCalendarTitle
+        Self.looksLikePetCalendar(c.title)
     }
 
     /// Default when the user hasn't chosen: everything except birthdays and subscribed
@@ -198,6 +218,17 @@ final class CalendarService {
     }
 
     private func reloadCalendarList() {
+        hasSyncedAccount = eventStore.sources.contains(where: isGoogle)
+        let current = findPetCalendar()
+        planCalendarID = current?.calendarIdentifier
+        planCalendarLabel = current.map { "\($0.title) · \($0.source.title)" }
+        planCalendars = eventStore.calendars(for: .event)
+            .filter { $0.allowsContentModifications && $0.type != .birthday && $0.type != .subscription }
+            .sorted { (isPetCalendar($0) ? 0 : 1, $0.source.title, $0.title) < (isPetCalendar($1) ? 0 : 1, $1.source.title, $1.title) }
+            .map { c in
+                CalendarChoice(id: c.calendarIdentifier, title: c.title, sourceTitle: c.source.title,
+                               color: Color(nsColor: c.color ?? .gray), isBusy: false)
+            }
         calendars = eventStore.calendars(for: .event)
             .filter { !isPetCalendar($0) }
             .sorted { ($0.source.title, $0.title) < ($1.source.title, $1.title) }
@@ -217,6 +248,33 @@ final class CalendarService {
     }
 
     // MARK: - Writing the plan
+
+    /// Picker choice. Moves the upcoming blocks: deletes ours from the old calendar, writes
+    /// them to the new one.
+    func setPlanCalendar(_ id: String) {
+        guard id != planCalendarID else { return }
+        if let old = findPetCalendar() {
+            do { try removeFutureEvents(in: old, now: Date()); try eventStore.commit() }
+            catch { eventStore.reset() }
+        }
+        defaults.set(id, forKey: Keys.petCalendarID)
+        defaults.set(true, forKey: Keys.petCalendarPicked)
+        lastSynced = nil
+        reloadCalendarList()
+        syncIfNeeded()
+    }
+
+    func openInternetAccounts() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Internet-Accounts-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func openCreateGoogleCalendar() {
+        if let url = URL(string: "https://calendar.google.com/calendar/u/0/r/settings/createcalendar") {
+            NSWorkspace.shared.open(url)
+        }
+    }
 
     func setWriteEnabled(_ on: Bool) {
         writeEnabled = on
@@ -308,6 +366,7 @@ final class CalendarService {
             }
             try eventStore.commit()
             lastSynced = keys
+            if planCalendarID != cal.calendarIdentifier { reloadCalendarList() }
             let n = blocks.count
             syncStatus = "Synced \(n) block\(n == 1 ? "" : "s") · \(now.formatted(date: .omitted, time: .shortened))"
         } catch {
@@ -319,34 +378,40 @@ final class CalendarService {
     }
 
     /// Deletes our events that haven't ended yet. Ones in the past are kept as a history of
-    /// what was planned.
+    /// what was planned. Only events the app wrote (notes marker) are touched, so picking a
+    /// calendar that also holds real events is safe.
     private func removeFutureEvents(in cal: EKCalendar, now: Date) throws {
         let start = now.addingTimeInterval(-24 * 3600)   // catches blocks in progress
         let end = now.addingTimeInterval(Double(store.planSettings.horizonDays + 30) * 24 * 3600)
         let predicate = eventStore.predicateForEvents(withStart: start, end: end, calendars: [cal])
-        for ev in eventStore.events(matching: predicate) where ev.endDate > now {
+        for ev in eventStore.events(matching: predicate) where ev.endDate > now && Self.isOurs(ev) {
             try eventStore.remove(ev, span: .thisEvent, commit: false)
         }
     }
 
+    static func isOurs(_ ev: EKEvent) -> Bool {
+        ev.notes?.contains(notesMarker) ?? false
+    }
+
     // MARK: - The "Pet Scheduler" calendar
 
-    /// By saved identifier first (survives renames), then by title (e.g. one the user created
-    /// in Google Calendar on the web, or after reinstalling).
+    /// 1. A calendar I picked myself always wins.
+    /// 2. Otherwise a pet-looking calendar in a synced (Google) account: Google often refuses
+    ///    calendars created over CalDAV, so the app may have fallen back to iCloud earlier;
+    ///    once the user makes one on the web, switch to it. Names are matched loosely
+    ///    ("Pet Schedular" counts), because exact-name matching broke on a typo.
+    /// 3. Then the saved (auto-chosen) one, then any pet-looking one.
     private func findPetCalendar() -> EKCalendar? {
-        let matches = eventStore.calendars(for: .event)
-            .filter { $0.title == Self.petCalendarTitle && $0.allowsContentModifications }
-        // A Google one always wins: Google often refuses calendars created over CalDAV, so the
-        // app may have fallen back to a Mac-only calendar earlier. Once the user creates
-        // "Pet Scheduler" in Google Calendar on the web, switch to it.
+        let writable = eventStore.calendars(for: .event).filter(\.allowsContentModifications)
+        let saved = defaults.string(forKey: Keys.petCalendarID)
+            .flatMap { id in writable.first { $0.calendarIdentifier == id } }
+        if defaults.bool(forKey: Keys.petCalendarPicked), let saved { return saved }
+        let matches = writable.filter(isPetCalendar)
         if let google = matches.first(where: { isGoogle($0.source) }) {
             defaults.set(google.calendarIdentifier, forKey: Keys.petCalendarID)
             return google
         }
-        if let id = defaults.string(forKey: Keys.petCalendarID),
-           let c = eventStore.calendar(withIdentifier: id), c.allowsContentModifications {
-            return c
-        }
+        if let saved { return saved }
         let found = matches.first
         if let found { defaults.set(found.calendarIdentifier, forKey: Keys.petCalendarID) }
         return found
@@ -373,10 +438,11 @@ final class CalendarService {
     }
 
     /// An EKSource is an account (iCloud, Google, "On My Mac"…). A Google account added in
-    /// Internet Accounts shows up as a CalDAV source whose title is usually the email address.
+    /// Internet Accounts shows up as a CalDAV source titled with the email address, which for
+    /// school/work Google accounts (e.g. @andrew.cmu.edu) contains neither "google" nor
+    /// "gmail". So: any CalDAV or Exchange account other than iCloud counts.
     private func isGoogle(_ s: EKSource) -> Bool {
-        let t = s.title.lowercased()
-        return s.sourceType == .calDAV && (t.contains("google") || t.contains("gmail"))
+        (s.sourceType == .calDAV || s.sourceType == .exchange) && s.title.lowercased() != "icloud"
     }
 
     private func candidateSources() -> [EKSource] {

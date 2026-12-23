@@ -172,6 +172,9 @@ v1 has only **Energy** and **Hunger**. Mood, Focus and Progress come later.
 - **Sync rule:** on every plan change (debounced), delete the "Pet Scheduler" calendar's events that haven't ended yet and rewrite the plan. Past blocks stay as history. Never touches other calendars.
 - **Which calendars count as busy:** chosen in settings; by default all except Pet Scheduler, birthdays and subscribed calendars.
 - **Permission is asked only when I tap "Connect Google Calendar"**, never as a surprise popup on launch.
+- **Where the plan goes (2026-12-23):** a picker ("Plan goes to") lists every writable calendar; my pick always wins. With no pick, the app auto-finds a pet-looking calendar (name matched loosely: "Pet Schedular" counts) in a synced account, else creates "Pet Scheduler" (Google usually refuses, so it lands in iCloud, and the UI says so with a "Create one in Google Calendar" button).
+- **Safety:** the app only ever deletes or skips events it wrote itself (notes marker `pet-scheduler-task:`), so the plan can share a calendar with real events.
+- **No Google account on the Mac:** the Calendar section says so, explains Calendar app → Settings → Accounts → + → Google, and gives the "Safari as default browser" workaround (the Google sign-in sheet fails with Chrome as default).
 
 - **The calendar is optional.** The app has its own built-in timeline where I can enter fixed events (classes, meetings) by hand, so it works with no calendar at all.
 - Core talks to an `EventSource` protocol with two implementations:
@@ -180,6 +183,31 @@ v1 has only **Energy** and **Hunger**. Mood, Focus and Progress come later.
   - Setup: System Settings → Internet Accounts → Google → turn on Calendars. Blocks then sync to Google Calendar on my phone and the web. If my Google account is added to the macOS Calendar app, it reads and writes those events. No OAuth, no Google API, no third-party code.
 - When sync is on, scheduled blocks go in a separate calendar ("Pet Scheduler") so they're easy to tell apart, hide, or wipe.
 - **Distribution note:** sharing without a Gatekeeper warning needs notarization (paid Apple Developer account). Until then, friends open it with right-click → Open.
+
+## 8b. Notion import
+
+**Goal:** I keep my tasks in my Notion "Tasks Tracker" database; the app pulls them in and auto-plans them into Google Calendar. One direction only: **Notion → app → Google Calendar**. Nothing is written back to Notion (the calendar already shows the plan; simpler is better).
+
+- **Notion is the source of truth** for task fields. The app owns time tracking, predictions and the plan. Notion-linked tasks have no "Edit…" in the app (the next sync would undo it); overrides still work, since they're prediction-only.
+- **Setup:** create an internal integration at notion.so/profile/integrations, copy its API key, and add the integration to the database (••• → Connections). Paste the key; the app lists the databases the key can see (`POST /v1/search`) and preselects one named like "task". No link needed. The key lives in the macOS Keychain.
+- **Other people's databases:** each column is found by its usual name, then by type + a name hint, then by type (title; status or a done checkbox; date preferring due/deadline; a number named like hours/estimate/time, "min" = minutes; select named effort/size; multi-select named type/tag/class). Done = status named Done/Complete/Completed/Finished.
+- **When:** on launch, every 5 minutes, and on "Sync now".
+- **Mapping:**
+
+| Notion property | App |
+|---|---|
+| Task name | title (empty names skipped) |
+| Status (Done group) | completed. Moving it back out of Done reopens it |
+| Due date | due. A date with no time = end of that day |
+| Approx Hours Left | the guess, **taken once at import** |
+| Effort level (Small/Medium/Large) | fallback guess if hours are empty: 30m / 1h30 / 3h; none of either → 1h |
+| Task type | tags |
+| Priority, Description, Assignee, files | ignored |
+
+- **Hours left changes later:** the guess is never rewritten (it's training data: guess vs. actual). Instead the change becomes a just-this-once override = time tracked so far + hours left.
+- **Page removed / trashed in Notion:** the app task is deleted if I never tracked time on it; if I did, it's kept and unlinked (becomes a normal app task), so its sessions survive.
+- **Difficulty** (hard/easy) isn't in Notion; imported tasks default to hard and can't be changed yet.
+- **Learning-science note:** auto-scheduled blocks I didn't choose are easier to ignore (implementation intentions work partly because I commit to the time). Mitigation: a 2-minute morning look at the plan, moving what doesn't fit.
 
 ## 9. Milestones
 
@@ -216,6 +244,9 @@ Built so far (2026-12-21): 1–4, the estimator logic of 5, 7, 7b and 7c. Skippe
 | 2026-12-21 | Edit Google Calendar via EventKit (not the Google API); app data in one local folder | Writes to Google Calendar with no OAuth or Cloud project; local disk is fine |
 | 2026-12-21 | Infer wake-ups/breaks from Mac idle time; assume mealtimes | Manual Ate/Break/Woke up taps were too much friction |
 | 2026-12-21 | Manual overrides change predictions, never training data | My knowledge beats the model sometimes, but the data should stay honest |
+| 2026-12-23 | "Change default" overrides apply to recurring tasks only (by title), not tags | A tag default would drown out what the app learns about that tag |
+| 2026-12-23 | Check-in undo is a 10s toast, no history list | Catches mis-taps; simplest |
+| 2026-12-23 | Pull tasks from Notion (one-way, token in Keychain). Reverses "no account or network" for this opt-in feature | I already keep tasks in Notion; one place to capture beats two |
 
 ## 11. Open questions
 
@@ -227,7 +258,7 @@ Built so far (2026-12-21): 1–4, the estimator logic of 5, 7, 7b and 7c. Skippe
 - [ ] Should "easy" vs "hard" be set per task, or per tag?
 - [ ] Pet art: draw my own (Aseprite/Piskel) or use placeholders?
 - [ ] Should the plan skip calendar events marked "free" or ones I declined?
-- [ ] Undo for mis-tapped check-ins; editing a task after creating it
+- [x] Undo for mis-tapped check-ins; editing a task after creating it (2026-12-23)
 
 ## 12. Implementation notes (build log)
 
@@ -238,7 +269,7 @@ Built so far (2026-12-21): 1–4, the estimator logic of 5, 7, 7b and 7c. Skippe
 - Command Line Tools only, no Xcode. Swift 6.3 toolchain, Swift 5 language mode, macOS 14+.
 - `./scripts/install.sh`: release build → `.app` (with icon) → `/Applications/PetScheduler.app` → launch. **Re-run after every change.**
 - `./scripts/run.sh`: dev build into `dist/` and launch.
-- `swift run PetCoreChecks`: the check suite (130 checks). XCTest and swift-testing are unavailable without Xcode, so it's a hand-rolled harness.
+- `swift run PetCoreChecks`: the check suite (190 checks). XCTest and swift-testing are unavailable without Xcode, so it's a hand-rolled harness.
 - The bare debug binary can't use the calendar (no Info.plist). Always test calendar stuff through the bundle.
 - Data: `~/Library/Application Support/PetScheduler/data.json`. UI prefs (pet position, busy calendars, sync toggle) live in UserDefaults.
 
@@ -256,31 +287,37 @@ Built so far (2026-12-21): 1–4, the estimator logic of 5, 7, 7b and 7c. Skippe
 | `PetScheduler/PlanSections.swift` | Today timeline, gentle warnings, calendar status/connect row, Plan settings. |
 | `PetScheduler/CalendarService.swift` | EventKit: permission only on button tap; reads busy calendars → `store.setFixedEvents`; writes the plan to the "Pet Scheduler" calendar (debounced 2s, skipped if unchanged; deletes not-yet-ended pet events, rewrites, keeps past ones as history). |
 | `PetScheduler/DesktopPet.swift` | 240×190 transparent panel at **desktop level** (behind windows), draggable, speech bubble, right-click → Hide. |
+| `PetCore/NotionImport.swift` + `PetScheduler/NotionService.swift` | §8b Notion pull. Core: link → database ID, query JSON → `NotionTask`, `merge` into AppData (pure, checked). App: HTTP (`POST /v1/databases/{id}/query`, API version 2022-06-28, paginated), secret in Keychain (`PetScheduler.notion`), DB ID in UserDefaults, 5-min poll. UI: `NotionSection` in PlanSections.swift. |
 | `PetCore/ActivityInference.swift` + `PetScheduler/IdleMonitor.swift` | Zero-tap check-ins: Mac idle gaps → automatic wake-ups/breaks (§6). |
 | `PetScheduler/PetMessages.swift` | Pure function picking the pet's line by priority (exhausted > hungry > focus > start nudge > up next > tired > idle). |
-| `PetScheduler/AddTaskForm.swift`, `Formatting.swift` | Task form (accepts "90", "1h30", "1.5h"…) and display helpers. |
+| `PetScheduler/AddTaskForm.swift`, `Formatting.swift` | Task form (accepts "90", "1h30", "1.5h"…), also used pre-filled for **Edit…** (`AddTaskForm(editing:onDone:)`), and display helpers. |
 | `scripts/` | `bundle.sh` (Info.plist with LSUIElement + calendar usage string, ad-hoc codesign), `make-icon.swift`, `install.sh`, `run.sh`. |
 
 ### Non-obvious decisions made while building
 - **Default energy drain** is 3.75/awake hour (not 2.5), so 16 awake hours lands right at "tired" (40). Class time drains 2.5/h on top of that.
 - **Busy hours are stored on each energy check-in**, because the fitted model needs them later and the app doesn't keep past calendar events.
-- **Google calendar creation:** Google usually refuses calendars created from Mac apps, so the user creates "Pet Scheduler" on calendar.google.com and the app finds it by name. A Google-hosted match always wins over a Mac-only fallback.
+- **Google calendar creation:** Google usually refuses calendars created from Mac apps, so the user makes one on calendar.google.com and picks it (or names it like "Pet Scheduler" for auto-detect). "Synced account" = any CalDAV/Exchange source except iCloud (school Google accounts like @andrew.cmu.edu have neither "google" nor "gmail" in their name).
 - **Repeating events** get IDs of `eventID@startEpoch`, since every occurrence shares one event ID.
 - **Turning off "Put my plan in Google Calendar"** removes the upcoming pet blocks; past ones stay.
 - **The scheduler reserves gaps on both sides of blocks**; horizon = today + 6 days; leftover chunks under 5 min are dropped.
 - **Dock icon only while the window is open**; the pet keeps living in the menu bar and on the desktop.
+- **Editing a task** (`Store.updateTask`) changes only title/guess/tags/difficulty/due/recurring; sessions, override and dates stay. Unchanged rounded guesses keep their exact value.
+- **Undo:** `logEnergy`/`log` return the new check-in's id; `removeCheckIn(id:)` deletes it. The toast lives in `CheckInSection` (10s), only for manual taps.
+- **Override kinds:** "just this once" = `task.overrideMinutes`; "change default" = `AppData.recurringDefaults[normalize(title)]` (recurring tasks only). Precedence: override > default > app prediction; `appMinutes` is always the app's own. Setting a default clears that task's one-time override. Renaming a recurring task copies its default to the new title (but its recurring *history* is still keyed by the old title).
 
 ### Not verified yet (nobody has seen it on screen)
 - Panel and main-window layout, the speech bubble, dragging the pet, whether clicks pass through the pet window's transparent areas.
 - The real EventKit flow: the permission prompt, reading Google events, writing blocks, and whether they show up on phone/web.
 - Whether the panel's "on appear" refresh fires every time the menu bar panel opens.
 - macOS may re-ask for calendar permission after each rebuild (ad-hoc signature changes).
+- 2026-12-23 setup rework: the plan-calendar picker, the yellow "no Google account" / "not in Google" hints, and the Notion key → Find my databases → picker flow.
+- Notion import against the real API: connecting, the error messages (401/404), and that imported tasks then show up as blocks in Google Calendar.
+- 2026-12-23 additions: the inline Edit form fits the 340pt panel (esp. with Due on); Return saves the edit instead of the bottom Add button; the Undo line doesn't clip; the override editor's segmented picker + "For every …" caption fit; the longer "You set … (your default) · App predicts …" detail line wraps OK.
 
 ### Next up (wishlist)
-- Edit a task after creating it; undo a check-in.
 - Pause the running task timer automatically when I'm away from the Mac.
 - Meal times editable in settings (stored already as `assumedMealHours`, no UI yet).
-- Override kinds from §5: "just this once" vs "change default".
+- Renaming a recurring task loses its last-3 history (keyed by title); maybe give recurring tasks a stable series id.
 - Skip "free" or declined events when deciding what's busy.
 - A lighter replan signal (the plan is recomputed on every save today; the sync compares blocks so it's harmless, just wasteful).
 - Notifications when a block starts (UserNotifications; may need a proper signature).

@@ -59,6 +59,67 @@ do { // Override: schedules the override, but still reports what the app thinks.
     checkApprox(p.appMinutes, 60, "override appMinutes = 1.5x with no history")
 }
 
+do { // Override kinds: just this once (per task) > change default (recurring title) > app.
+    var d = learnedData()
+    for a in [30.0, 40, 50] { addDone(&d, title: "Lab Report", guess: 30, actual: a, recurring: true) }
+    d.recurringDefaults = ["lab report": 90]
+
+    var t = PetTask(title: " LAB report", guessMinutes: 30, isRecurring: true)
+    let pd = Estimator.predict(task: t, data: d, now: now)
+    check(pd.source == .recurringDefault, "default source (title normalized)")
+    checkApprox(pd.minutes, 90, "default minutes")
+    checkApprox(pd.appMinutes, 40, "default keeps appMinutes = recurring avg")
+
+    t.overrideMinutes = 20
+    let po = Estimator.predict(task: t, data: d, now: now)
+    check(po.source == .override, "override beats default")
+    checkApprox(po.minutes, 20, "override minutes over default")
+    checkApprox(po.appMinutes, 40, "override keeps appMinutes")
+
+    let oneOff = PetTask(title: "Lab Report", guessMinutes: 30, isRecurring: false)
+    check(Estimator.predict(task: oneOff, data: d, now: now).source != .recurringDefault, "default ignores one-offs")
+
+    // Defaults/overrides are never training data: finished tasks train on actual time only.
+    var bare = d; bare.recurringDefaults = nil
+    d.tasks[0].overrideMinutes = 5 // an override on a finished history task
+    checkApprox(Estimator.predict(task: t, data: d, now: now).appMinutes, 40, "history ignores overrides (still avg of actuals)")
+    checkApprox(Estimator.predict(task: oneOff, data: d, now: now).minutes,
+                Estimator.predict(task: oneOff, data: bare, now: now).minutes, "learned prediction unaffected by defaults")
+}
+
+MainActor.assumeIsolated { // Store: change default applies to this and future instances.
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("petcorechecks-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let store = Store(fileURL: url)
+    let a = store.addTask(title: "Weekly Reading", guessMinutes: 30, isRecurring: true)
+    store.setOverride(taskID: a.id, minutes: 15)
+    store.setRecurringDefault(taskID: a.id, minutes: 45)
+    let a2 = store.task(a.id)!
+    check(a2.overrideMinutes == nil, "setting a default clears this task's override")
+    check(store.prediction(for: a2, now: now).source == .recurringDefault, "store: default active")
+    let b = store.addTask(title: "weekly reading ", guessMinutes: 30, isRecurring: true)
+    checkApprox(store.prediction(for: b, now: now).minutes, 45, "default applies to a new instance")
+    let c = store.addTask(title: "Weekly Reading", guessMinutes: 30)
+    store.setRecurringDefault(taskID: c.id, minutes: 99)
+    checkApprox(store.recurringDefault(for: b) ?? 0, 45, "one-off can't set a default")
+    // Persisted, and reloads.
+    checkApprox(Store(fileURL: url).recurringDefault(for: b) ?? 0, 45, "default persists")
+    store.setRecurringDefault(taskID: b.id, minutes: nil)
+    check(store.recurringDefault(for: a2) == nil, "clear default (for every instance)")
+    check(store.prediction(for: b, now: now).source != .recurringDefault, "cleared → app prediction")
+
+    // Old data.json without recurringDefaults still decodes (and keeps its tasks).
+    let old = """
+    {"tasks":[{"id":"\(UUID().uuidString)","title":"old","tags":[],"guessMinutes":30,"difficulty":"hard",
+      "isRecurring":true,"createdAt":"2027-01-01T00:00:00Z"}],
+     "sessions":[],"energyCheckIns":[],"events":[],"calibrationStart":"2027-01-01T00:00:00Z"}
+    """
+    try! Data(old.utf8).write(to: url)
+    let loaded = Store(fileURL: url)
+    check(loaded.data.tasks.count == 1 && loaded.data.recurringDefaults == nil, "old data without recurringDefaults decodes")
+}
+
 do { // No history after calibration → 1.5x.
     let d = learnedData()
     let p = Estimator.predict(task: PetTask(title: "x", guessMinutes: 40), data: d, now: now)
@@ -610,6 +671,174 @@ do {
     c.events = [EventCheckIn(at: at(8), kind: .wokeUp)]
     c.assumedMealHours = [14]
     checkApprox(StatsEngine.compute(data: c, now: at(14, 30)).hunger, 100 - 100 * 0.5 / 6, "custom meal hour")
+}
+
+// MARK: - Store: edit task, undo check-in
+
+print("— Store edits")
+
+MainActor.assumeIsolated {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("petcorechecks-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let store = Store(fileURL: url)
+
+    // Edit: changes the task's fields, keeps sessions + override (training data stays honest).
+    let t = store.addTask(title: "pset 3", guessMinutes: 60, tags: ["pset"])
+    store.setOverride(taskID: t.id, minutes: 30)
+    store.start(taskID: t.id, at: now.addingTimeInterval(-1_800))
+    store.stopActive(at: now)
+    let due = now.addingTimeInterval(86_400)
+    store.updateTask(taskID: t.id, title: "pset 3 (long)", guessMinutes: 120, tags: ["pset", "15-122"],
+                     difficulty: .easy, due: due, isRecurring: true)
+    let e = store.task(t.id)!
+    check(e.title == "pset 3 (long)" && e.guessMinutes == 120 && e.tags == ["pset", "15-122"]
+          && e.difficulty == .easy && e.due == due && e.isRecurring, "updateTask changes fields")
+    check(e.overrideMinutes == 30 && e.createdAt == t.createdAt && e.completedAt == nil,
+          "updateTask keeps override/createdAt/completedAt")
+    checkApprox(store.actualMinutes(taskID: t.id, now: now), 30, "updateTask keeps sessions")
+    store.updateTask(taskID: t.id, title: "x", guessMinutes: 10, tags: [], difficulty: .hard,
+                     due: nil, isRecurring: false)
+    check(store.task(t.id)!.due == nil, "updateTask can clear due")
+    check(Store(fileURL: url).task(t.id)?.title == "x", "updateTask is saved")
+
+    // Undo: removes exactly that check-in, energy or event, and saves.
+    let r1 = store.logEnergy(rating: 2, at: now)
+    let r2 = store.logEnergy(rating: 4, at: now)
+    let m = store.log(.meal, at: now)
+    let b = store.log(.breakTaken, at: now)
+    check(store.removeCheckIn(id: r2), "removeCheckIn energy → true")
+    check(store.data.energyCheckIns.map(\.id) == [r1], "only that energy check-in removed")
+    check(store.removeCheckIn(id: m), "removeCheckIn event → true")
+    check(store.data.events.map(\.id) == [b], "only that event removed")
+    check(!store.removeCheckIn(id: m), "removing again → false")
+    check(!store.removeCheckIn(id: UUID()), "unknown id → false")
+    let reloaded = Store(fileURL: url)
+    check(reloaded.data.energyCheckIns.map(\.id) == [r1] && reloaded.data.events.map(\.id) == [b],
+          "removeCheckIn is saved")
+
+    // Renaming a recurring task carries its default to the new title.
+    let rt = store.addTask(title: "Weekly reading", guessMinutes: 60, isRecurring: true)
+    store.setRecurringDefault(taskID: rt.id, minutes: 45)
+    store.updateTask(taskID: rt.id, title: "Reading log", guessMinutes: 60, tags: [],
+                     difficulty: .hard, due: nil, isRecurring: true)
+    checkApprox(store.recurringDefault(for: store.task(rt.id)!) ?? -1, 45, "rename keeps default")
+    check(store.data.recurringDefaults?["weekly reading"] == 45, "old title's default kept")
+}
+
+print("— Notion import")
+
+do {
+    check(NotionImport.databaseID(from: "https://app.notion.com/p/43f8140d0c0880b18f50f5a7e26e063e?v=43f8140d0c08801fb8b1000cfb98cfea&source=copy_link")
+          == "43f8140d0c0880b18f50f5a7e26e063e", "database ID from link (ignores ?v=)")
+    check(NotionImport.databaseID(from: "https://www.notion.so/me/Tasks-Tracker-43f8140d0c0880b18f50f5a7e26e063e")
+          == "43f8140d0c0880b18f50f5a7e26e063e", "database ID from titled link")
+    check(NotionImport.databaseID(from: "43f8140d-0c08-80b1-8f50-f5a7e26e063e")
+          == "43f8140d0c0880b18f50f5a7e26e063e", "database ID from dashed UUID")
+    check(NotionImport.databaseID(from: "not a link") == nil, "bad link → nil")
+
+    let json = """
+    {"results": [
+      {"id": "p1", "archived": false, "properties": {
+        "Task name": {"title": [{"plain_text": "HW3 "}, {"plain_text": "real analysis"}]},
+        "Status": {"status": {"name": "Not started"}},
+        "Due date": {"date": {"start": "2027-01-20"}},
+        "Approx Hours Left": {"number": 2.5},
+        "Effort level": {"select": {"name": "Large"}},
+        "Task type": {"multi_select": [{"name": "pset"}, {"name": "21-355"}]}}},
+      {"id": "p2", "properties": {
+        "Task name": {"title": [{"plain_text": "Read ch. 2"}]},
+        "Status": {"status": {"name": "Done"}},
+        "Due date": {"date": {"start": "2027-01-21T15:00:00.000Z"}},
+        "Approx Hours Left": {"number": null},
+        "Effort level": {"select": {"name": "Small"}},
+        "Task type": {"multi_select": []}}},
+      {"id": "p3", "in_trash": true, "properties": {"Task name": {"title": []}}}
+    ], "has_more": true, "next_cursor": "c2"}
+    """
+    let (rows, next) = try! NotionImport.parseQuery(Data(json.utf8))
+    check(rows.count == 3 && next == "c2", "parses rows + cursor")
+    let r1 = rows[0], r2 = rows[1]
+    check(r1.title == "HW3 real analysis" && !r1.isDone && r1.tags == ["pset", "21-355"], "row fields")
+    let dc = Calendar.current.dateComponents([.year, .month, .day, .hour], from: r1.due!)
+    check(dc.year == 2027 && dc.month == 1 && dc.day == 20 && dc.hour == 23, "date-only due → end of day")
+    check(r2.due == ISO8601DateFormatter().date(from: "2027-01-21T15:00:00Z"), "datetime due")
+    checkApprox(r1.guessMinutes, 150, "guess from hours left")
+    checkApprox(r2.guessMinutes, 30, "guess falls back to effort")
+    checkApprox(NotionTask(pageID: "x", title: "x").guessMinutes, 60, "no hours/effort → 1h")
+    check(r2.isDone && rows[2].isRemoved, "done + trashed flags")
+
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    var d = AppData()
+    var s = NotionImport.merge(rows, into: &d, now: t0)
+    check(s.added == 1 && d.tasks.count == 1, "imports only open, named, live rows")
+    var task = d.tasks[0]
+    check(task.notionPageID == "p1" && task.overrideMinutes == nil, "linked, no override")
+
+    s = NotionImport.merge(rows, into: &d, now: t0)
+    check(s == NotionImport.Summary(), "re-sync with no changes is a no-op")
+
+    // 40 min tracked, then hours left lowered to 1 in Notion → override 40 + 60, guess unchanged.
+    d.sessions.append(WorkSession(taskID: task.id, start: t0, end: t0.addingTimeInterval(40 * 60)))
+    var edited = r1; edited.hoursLeft = 1; edited.title = "HW3"
+    NotionImport.merge([edited], into: &d, now: t0)
+    task = d.tasks[0]
+    checkApprox(task.overrideMinutes ?? -1, 100, "hours-left change → override = tracked + left")
+    checkApprox(task.guessMinutes, 150, "guess never rewritten")
+    check(task.title == "HW3", "title follows Notion")
+
+    edited.isDone = true
+    NotionImport.merge([edited], into: &d, now: t0)
+    check(d.tasks[0].completedAt == t0, "Done in Notion completes")
+    edited.isDone = false
+    NotionImport.merge([edited], into: &d, now: t0)
+    check(d.tasks[0].completedAt == nil, "moving out of Done reopens")
+
+    // Removed from Notion: kept (unlinked) because it has sessions; a fresh one is deleted.
+    var fresh = r1; fresh.pageID = "p9"
+    NotionImport.merge([edited, fresh], into: &d, now: t0)
+    check(d.tasks.count == 2, "second task imported")
+    s = NotionImport.merge([], into: &d, now: t0)
+    check(s.removed == 2 && d.tasks.count == 1 && d.tasks[0].notionPageID == nil,
+          "removed: worked-on task kept + unlinked, untouched one deleted")
+
+    // Someone else's database: different column names, found by type (+ name hints).
+    let other = """
+    {"results": [{"id": "q1", "properties": {
+        "Name": {"type": "title", "title": [{"plain_text": "Lab report"}]},
+        "Finished": {"type": "checkbox", "checkbox": true},
+        "Created": {"type": "date", "date": {"start": "2027-01-01"}},
+        "Deadline": {"type": "date", "date": {"start": "2027-02-03"}},
+        "Priority score": {"type": "number", "number": 9},
+        "Estimate (min)": {"type": "number", "number": 90},
+        "Class": {"type": "multi_select", "multi_select": [{"name": "15-122"}]}}},
+      {"id": "q2", "properties": {
+        "Name": {"type": "title", "title": [{"plain_text": "Essay"}]},
+        "State": {"type": "status", "status": {"name": "Completed"}},
+        "Points": {"type": "number", "number": 3}}}
+    ], "has_more": false}
+    """
+    let (o, _) = try! NotionImport.parseQuery(Data(other.utf8))
+    check(o[0].title == "Lab report" && o[0].isDone, "other DB: title + checkbox done")
+    check(Calendar.current.component(.month, from: o[0].due!) == 2, "other DB: due prefers 'Deadline' over 'Created'")
+    checkApprox(o[0].hoursLeft ?? -1, 1.5, "other DB: estimate in minutes → hours (not 'Priority score')")
+    check(o[0].tags == ["15-122"], "other DB: tags from 'Class'")
+    check(o[1].isDone && o[1].hoursLeft == nil, "other DB: 'Completed' status done; unrelated number ignored")
+
+    let search = """
+    {"results": [{"object": "database", "id": "43f8140d-0c08-80b1-8f50-f5a7e26e063e",
+                  "title": [{"plain_text": "Tasks Tracker"}]},
+                 {"object": "page", "id": "x"},
+                 {"object": "database", "id": "abc", "title": []}]}
+    """
+    let dbs = try! NotionImport.parseSearch(Data(search.utf8))
+    check(dbs == [.init(id: "43f8140d0c0880b18f50f5a7e26e063e", title: "Tasks Tracker"),
+                  .init(id: "abc", title: "Untitled")], "search → databases only, dashless IDs")
+
+    // Old data files (no notion fields) still decode.
+    let old = #"{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","title":"x","tags":[],"guessMinutes":5,"difficulty":"hard","isRecurring":false,"createdAt":0}"#
+    check((try? JSONDecoder().decode(PetTask.self, from: Data(old.utf8)))?.notionPageID == nil,
+          "old task JSON decodes")
 }
 
 print("\(passed) passed, \(failures.count) failed")
