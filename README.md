@@ -20,10 +20,10 @@ You tell it what you have to do (in the app or in Notion). It fits the work arou
 
 ## Install
 
-Needs macOS 14+ and the Command Line Tools (no Xcode):
+Needs macOS 14+ and Apple's Command Line Tools. You do **not** need the Xcode app.
 
 ```sh
-xcode-select --install          # once, if you don't have them
+xcode-select --install          # once: installs the Command Line Tools only (Swift + git), not Xcode
 git clone https://github.com/nluo2031/schedular.git
 cd schedular
 ./scripts/install.sh            # builds, installs to /Applications, launches
