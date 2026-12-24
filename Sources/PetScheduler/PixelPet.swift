@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import PetCore
 
@@ -155,13 +156,15 @@ struct PixelSprite {
 }
 
 /// When to blink and bob, from the clock, so every view showing the pet stays in step.
+/// Everything moves on one slow 0.4s tick (pixel art moves in steps anyway): a smooth
+/// SwiftUI animation would redraw at 60fps forever, which cost ~10% CPU at idle.
 enum PetClock {
-    static func blink(_ t: Date) -> Bool {
-        t.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 4.2) < 0.18
-    }
-    static func bobUp(_ t: Date) -> Bool {
-        Int(t.timeIntervalSinceReferenceDate / 0.8) % 2 == 0
-    }
+    static let tick: TimeInterval = 0.4
+    private static func n(_ t: Date) -> Int { Int(t.timeIntervalSinceReferenceDate / tick) }
+    /// One tick with eyes shut every 11 ticks (~4.4s).
+    static func blink(_ t: Date) -> Bool { n(t) % 11 == 0 }
+    /// Up for two ticks, down for two.
+    static func bobUp(_ t: Date) -> Bool { (n(t) / 2) % 2 == 0 }
 }
 
 /// Just the pet, sized to `pixel` points per sprite pixel. Blinks; bobbing is the caller's.
@@ -170,16 +173,19 @@ struct PixelPetView: View {
     let mood: PetMood
     var pixel: CGFloat = 4
     var animated = true
+    /// Hop one sprite pixel up and down (desktop pet).
+    var bobs = false
 
     var body: some View {
         let sprite = PixelSprite.of(species)
-        TimelineView(.periodic(from: .now, by: animated ? 0.15 : 3600)) { tl in
+        TimelineView(.periodic(from: .now, by: animated ? PetClock.tick : 3600)) { tl in
             Canvas { ctx, _ in
-                sprite.draw(in: ctx, origin: .zero, pixel: pixel, mood: mood,
+                let up = bobs && animated && mood != .exhausted && PetClock.bobUp(tl.date)
+                sprite.draw(in: ctx, origin: CGPoint(x: 0, y: up ? 0 : pixel), pixel: pixel, mood: mood,
                             blink: animated && PetClock.blink(tl.date))
             }
         }
-        .frame(width: CGFloat(sprite.width) * pixel, height: CGFloat(sprite.height) * pixel)
+        .frame(width: CGFloat(sprite.width) * pixel, height: CGFloat(sprite.height + (bobs ? 1 : 0)) * pixel)
         .accessibilityElement()
         .accessibilityLabel("\(species.name) the \(species.rawValue), \(Fmt.moodName(mood).lowercased())")
     }
@@ -195,12 +201,24 @@ struct PetRoomView: View {
     private let p: CGFloat = 4
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.15)) { tl in
+        // The room only changes at day/night, so it redraws once a minute; the pet on top
+        // blinks on its own and bobs via Core Animation.
+        TimelineView(.periodic(from: .now, by: 60)) { tl in
             Canvas { ctx, size in
                 draw(ctx, size: size, now: tl.date)
             }
         }
         .frame(height: height)
+        .overlay(alignment: .topLeading) {
+            GeometryReader { geo in
+                let spot = petSpot(in: geo.size)
+                Bobbing(amplitude: 3, active: mood != .exhausted) {
+                    PixelPetView(species: species, mood: mood, pixel: p)
+                }
+                .frame(width: spot.width, height: spot.height)
+                .offset(x: spot.minX, y: spot.minY)
+            }
+        }
         .accessibilityElement()
         .accessibilityLabel("\(species.name) the \(species.rawValue) in its room, \(Fmt.moodName(mood).lowercased())")
     }
@@ -266,13 +284,17 @@ struct PetRoomView: View {
             r(dx + 12, floorY - 15, 1, 1, Cozy.paper); r(dx + 13, floorY - 16, 1, 2, Cozy.paper)
         }
 
-        // The pet, standing on the floor in the middle, bobbing a pixel.
+    }
+
+    /// Where the pet stands: on the floor, a little right of center (same grid as `draw`).
+    private func petSpot(in size: CGSize) -> CGRect {
+        let cols = Int(size.width / p), rows = Int(size.height / p)
+        let x0 = (size.width - CGFloat(cols) * p) / 2
         let sprite = PixelSprite.of(species)
-        let bob = (mood == .exhausted || !PetClock.bobUp(now)) ? 0 : 1
         let px = (cols - sprite.width) / 2 + 2
-        let py = floorY + 1 - sprite.height - bob
-        sprite.draw(in: ctx, origin: CGPoint(x: x0 + CGFloat(px) * p, y: CGFloat(py) * p),
-                    pixel: p, mood: mood, blink: PetClock.blink(now))
+        let py = rows - 6 + 1 - sprite.height
+        return CGRect(x: x0 + CGFloat(px) * p, y: CGFloat(py) * p,
+                      width: CGFloat(sprite.width) * p, height: CGFloat(sprite.height) * p)
     }
 }
 
@@ -308,5 +330,82 @@ struct PetPickerSection: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Smooth bob, rendered by Core Animation
+
+/// Wraps SwiftUI content in a layer that floats up and down with a Core Animation loop. The
+/// animation runs in the system's window compositor, not in our process, so it's smooth (eased,
+/// 60/120fps) at ~0 CPU, unlike a SwiftUI repeatForever, which redraws the view every frame.
+struct Bobbing<Content: View>: NSViewRepresentable {
+    var amplitude: CGFloat = 4
+    var period: Double = 1.6
+    var active = true
+    @ViewBuilder var content: Content
+
+    func makeNSView(context: Context) -> BobView {
+        let v = BobView(rootView: AnyView(content))
+        v.configure(amplitude: amplitude, period: period, active: active)
+        return v
+    }
+
+    func updateNSView(_ v: BobView, context: Context) {
+        v.host.rootView = AnyView(content)
+        v.configure(amplitude: amplitude, period: period, active: active)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: BobView, context: Context) -> CGSize? {
+        nsView.host.fittingSize
+    }
+}
+
+final class BobView: NSView {
+    let host: NSHostingView<AnyView>
+    private var settings: (amplitude: CGFloat, period: Double, active: Bool) = (4, 1.6, true)
+    private static let key = "bob"
+
+    init(rootView: AnyView) {
+        host = NSHostingView(rootView: rootView)
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        host.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(host)
+        NSLayoutConstraint.activate([
+            host.leadingAnchor.constraint(equalTo: leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: trailingAnchor),
+            host.topAnchor.constraint(equalTo: topAnchor),
+            host.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func configure(amplitude: CGFloat, period: Double, active: Bool) {
+        let changed = settings.amplitude != amplitude || settings.period != period || settings.active != active
+        settings = (amplitude, period, active)
+        if changed || layer?.animation(forKey: Self.key) == nil { restart() }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        restart()
+    }
+
+    private func restart() {
+        guard let layer else { return }
+        layer.removeAnimation(forKey: Self.key)
+        guard settings.active, window != nil else { return }
+        // sublayerTransform moves the hosted content without AppKit fighting us over the
+        // layer's own frame/transform. Unflipped view: positive y = up, so it rises from rest.
+        let a = CABasicAnimation(keyPath: "sublayerTransform.translation.y")
+        a.fromValue = 0
+        a.toValue = settings.amplitude
+        a.duration = settings.period / 2
+        a.autoreverses = true
+        a.repeatCount = .infinity
+        a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer.add(a, forKey: Self.key)
     }
 }

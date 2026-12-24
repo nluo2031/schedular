@@ -164,7 +164,6 @@ struct DesktopPetView: View {
     let store: Store
     let ticker: Ticker
 
-    @State private var bob = false
     @AppStorage(PetSpecies.storageKey) private var speciesRaw = PetSpecies.cat.rawValue
 
     var body: some View {
@@ -181,9 +180,11 @@ struct DesktopPetView: View {
                 .animation(.easeInOut(duration: 0.3), value: line)
 
             ZStack {
-                PixelPetView(species: PetSpecies(rawValue: speciesRaw) ?? .cat, mood: mood, pixel: 6)
-                    .shadow(color: .black.opacity(0.25), radius: 3, y: 2)
-                    .offset(y: bob ? -4 : 4)
+                Bobbing(amplitude: 6, active: mood != .exhausted) {
+                    PixelPetView(species: PetSpecies(rawValue: speciesRaw) ?? .cat, mood: mood, pixel: 6)
+                        .shadow(color: .black.opacity(0.25), radius: 3, y: 2)
+                        .padding(4)
+                }
 
                 if mood == .tired || mood == .exhausted {
                     SleepyZs()
@@ -197,13 +198,6 @@ struct DesktopPetView: View {
             .frame(width: DesktopPetController.faceSize.width, height: DesktopPetController.faceSize.height)
         }
         .frame(width: DesktopPetController.size.width, height: DesktopPetController.size.height)
-        .onAppear {
-            // An implicit repeating animation: flipping `bob` once starts an endless
-            // ease-in-out back-and-forth between the two offsets.
-            withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) {
-                bob = true
-            }
-        }
     }
 }
 

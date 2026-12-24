@@ -306,6 +306,7 @@ Built so far (2026-12-21): 1–4, the estimator logic of 5, 7, 7b and 7c. Skippe
 - **Google calendar creation:** Google usually refuses calendars created from Mac apps, so the user makes one on calendar.google.com and picks it (or names it like "Pet Scheduler" for auto-detect). "Synced account" = any CalDAV/Exchange source except iCloud (school Google accounts like @andrew.cmu.edu have neither "google" nor "gmail" in their name).
 - **Repeating events** get IDs of `eventID@startEpoch`, since every occurrence shares one event ID.
 - **Turning off "Put my plan in Google Calendar"** removes the upcoming pet blocks; past ones stay.
+- **Performance (2026-12-23):** ~108 MB memory, ~1–3% CPU idle with the window open. All pet motion runs on one 0.4s tick (`PetClock`); a SwiftUI `repeatForever` bob had cost 7–17% CPU because it redraws at 60fps forever. Don't add continuous SwiftUI animations to always-visible views.
 - **Days past midnight:** `dayEndHour` up to 28 (4am). Times before the overflow belong to the previous "plan day" (`planDay` = startOfDay(t − overflow)), for windows and the hard cap; at 00:30 yesterday's window is still open.
 - **The scheduler reserves gaps on both sides of blocks**; horizon = today + 6 days; leftover chunks under 5 min are dropped.
 - **Dock icon only while the window is open**; the pet keeps living in the menu bar and on the desktop.
