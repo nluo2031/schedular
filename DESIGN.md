@@ -246,6 +246,11 @@ Built so far (2026-12-21): 1–4, the estimator logic of 5, 7, 7b and 7c. Skippe
 | 2026-12-21 | Manual overrides change predictions, never training data | My knowledge beats the model sometimes, but the data should stay honest |
 | 2026-12-23 | "Change default" overrides apply to recurring tasks only (by title), not tags | A tag default would drown out what the app learns about that tag |
 | 2026-12-23 | Check-in undo is a 10s toast, no history list | Catches mis-taps; simplest |
+| 2026-12-23 | Themes + the pet can be hidden (in app / on desktop) | Make it nice to look at, and let it be a plain planner when I want |
+| 2026-12-23 | Show "Your day" (up since, hard/easy work, breaks, class time) as plain numbers just for me | Real measurements are fun to see; it's the *guessed* stats (energy, hunger) that broke immersion |
+| 2026-12-23 | Day can end after midnight (up to 4am); 1am counts toward the evening's hard cap | Bug: couldn't plan past midnight |
+| 2026-12-23 | Hide energy + hunger (bars, check-ins, "Why?"); pet stays happy. Code + data kept behind `PetFeatures.showStats` | The app is "an autoplanner + a pet that motivates you". Stats the app can't really know (assumed mealtimes) broke immersion. Burnout guard = the scheduler's daily hard cap + gaps + overload warnings. Next: drive the pet's mood from the plan (on track / block starting / behind / done for the day) |
+| 2026-12-23 | Look: cozy pixel (picked from 4 mockups: cozy pixel, soft pastel, retro LCD, native). Pets: cat, duck, mouse, selectable | A scene the pet lives in gives identity; pixel art is the easiest style to draw myself later |
 | 2026-12-23 | Pull tasks from Notion (one-way, token in Keychain). Reverses "no account or network" for this opt-in feature | I already keep tasks in Notion; one place to capture beats two |
 
 ## 11. Open questions
@@ -269,7 +274,7 @@ Built so far (2026-12-21): 1–4, the estimator logic of 5, 7, 7b and 7c. Skippe
 - Command Line Tools only, no Xcode. Swift 6.3 toolchain, Swift 5 language mode, macOS 14+.
 - `./scripts/install.sh`: release build → `.app` (with icon) → `/Applications/PetScheduler.app` → launch. **Re-run after every change.**
 - `./scripts/run.sh`: dev build into `dist/` and launch.
-- `swift run PetCoreChecks`: the check suite (190 checks). XCTest and swift-testing are unavailable without Xcode, so it's a hand-rolled harness.
+- `swift run PetCoreChecks`: the check suite (193 checks). XCTest and swift-testing are unavailable without Xcode, so it's a hand-rolled harness.
 - The bare debug binary can't use the calendar (no Info.plist). Always test calendar stuff through the bundle.
 - Data: `~/Library/Application Support/PetScheduler/data.json`. UI prefs (pet position, busy calendars, sync toggle) live in UserDefaults.
 
@@ -291,6 +296,8 @@ Built so far (2026-12-21): 1–4, the estimator logic of 5, 7, 7b and 7c. Skippe
 | `PetCore/ActivityInference.swift` + `PetScheduler/IdleMonitor.swift` | Zero-tap check-ins: Mac idle gaps → automatic wake-ups/breaks (§6). |
 | `PetScheduler/PetMessages.swift` | Pure function picking the pet's line by priority (exhausted > hungry > focus > start nudge > up next > tired > idle). |
 | `PetScheduler/AddTaskForm.swift`, `Formatting.swift` | Task form (accepts "90", "1h30", "1.5h"…), also used pre-filled for **Edit…** (`AddTaskForm(editing:onDone:)`), and display helpers. |
+| `PetScheduler/Theme.swift` | Themes (Cozy, Meadow, Sakura, Night, Plain): background with a faint pixel-dot texture, card, ink, accent, room wall/floor; `.themed(_:)` applies one to the panel/window and forces light/dark so stock controls stay readable. `AppearanceSection` = theme swatches + show pet in app / on desktop + pet picker. Prefs: `app.theme`, `pet.showInApp`. |
+| `PetScheduler/PixelPet.swift` | Cozy pixel pets (2026-12-23): `PetSpecies` (Pip the cat, Dabble the duck, Squeak the mouse), each a 16×14 palette-letter grid; the face (eyes, cheeks, mouth) is drawn per mood on top, so every species gets every mood. `PetRoomView` = the panel header scene (window day/night, plant, desk). Choice stored in UserDefaults `pet.species`; picker in the panel + desktop pet right-click → Change pet. |
 | `scripts/` | `bundle.sh` (Info.plist with LSUIElement + calendar usage string, ad-hoc codesign), `make-icon.swift`, `install.sh`, `run.sh`. |
 
 ### Non-obvious decisions made while building
@@ -299,6 +306,7 @@ Built so far (2026-12-21): 1–4, the estimator logic of 5, 7, 7b and 7c. Skippe
 - **Google calendar creation:** Google usually refuses calendars created from Mac apps, so the user makes one on calendar.google.com and picks it (or names it like "Pet Scheduler" for auto-detect). "Synced account" = any CalDAV/Exchange source except iCloud (school Google accounts like @andrew.cmu.edu have neither "google" nor "gmail" in their name).
 - **Repeating events** get IDs of `eventID@startEpoch`, since every occurrence shares one event ID.
 - **Turning off "Put my plan in Google Calendar"** removes the upcoming pet blocks; past ones stay.
+- **Days past midnight:** `dayEndHour` up to 28 (4am). Times before the overflow belong to the previous "plan day" (`planDay` = startOfDay(t − overflow)), for windows and the hard cap; at 00:30 yesterday's window is still open.
 - **The scheduler reserves gaps on both sides of blocks**; horizon = today + 6 days; leftover chunks under 5 min are dropped.
 - **Dock icon only while the window is open**; the pet keeps living in the menu bar and on the desktop.
 - **Editing a task** (`Store.updateTask`) changes only title/guess/tags/difficulty/due/recurring; sessions, override and dates stay. Unchanged rounded guesses keep their exact value.

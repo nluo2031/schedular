@@ -86,6 +86,18 @@ final class DesktopPetController: NSObject, NSWindowDelegate {
         let menu = NSMenu()
         let hide = NSMenuItem(title: "Hide pet", action: #selector(hideFromMenu), keyEquivalent: "")
         hide.target = self
+        // "Change pet ▸ Pip the cat / Dabble the duck / Squeak the mouse"
+        let pets = NSMenu()
+        for s in PetSpecies.allCases {
+            let item = NSMenuItem(title: "\(s.name) the \(s.rawValue)", action: #selector(choosePet(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = s.rawValue
+            pets.addItem(item)
+        }
+        let change = NSMenuItem(title: "Change pet", action: nil, keyEquivalent: "")
+        change.submenu = pets
+        menu.addItem(change)
+        menu.addItem(.separator())
         menu.addItem(hide)
         host.menu = menu
         p.contentView = host
@@ -93,6 +105,13 @@ final class DesktopPetController: NSObject, NSWindowDelegate {
     }
 
     @objc private func hideFromMenu() { setShown(false) }
+
+    @objc private func choosePet(_ sender: NSMenuItem) {
+        // The views read this key with @AppStorage, so they redraw on their own.
+        if let raw = sender.representedObject as? String {
+            UserDefaults.standard.set(raw, forKey: PetSpecies.storageKey)
+        }
+    }
 
     /// Saved position if it's still on some screen, else bottom-right of the main screen.
     private func initialOrigin() -> NSPoint {
@@ -146,10 +165,11 @@ struct DesktopPetView: View {
     let ticker: Ticker
 
     @State private var bob = false
+    @AppStorage(PetSpecies.storageKey) private var speciesRaw = PetSpecies.cat.rawValue
 
     var body: some View {
         let now = max(ticker.now, Date())
-        let mood = store.stats(now: now).mood
+        let mood = store.petMood(now: now)
         let line = store.petLine(mood: mood, now: now)
 
         VStack(spacing: 0) {
@@ -161,8 +181,7 @@ struct DesktopPetView: View {
                 .animation(.easeInOut(duration: 0.3), value: line)
 
             ZStack {
-                Text(Fmt.face(mood))
-                    .font(.system(size: 64))
+                PixelPetView(species: PetSpecies(rawValue: speciesRaw) ?? .cat, mood: mood, pixel: 6)
                     .shadow(color: .black.opacity(0.25), radius: 3, y: 2)
                     .offset(y: bob ? -4 : 4)
 

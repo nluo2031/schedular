@@ -20,6 +20,8 @@ public struct PlanSettings: Codable, Hashable, Sendable {
     public var dayStartHour: Int = 9
     /// Latest hour work may end.
     public var dayEndHour: Int = 23
+    /// Latest allowed day end: 4am the next morning.
+    public static let maxDayEndHour = 28
     /// Burnout cap: max minutes of *hard* work planned per day (tracked + planned).
     public var maxHardMinutesPerDay: Double = 300
     /// Longest single block before a forced gap.

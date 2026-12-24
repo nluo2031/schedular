@@ -472,6 +472,21 @@ func minutesOn(_ p: Plan, day: Int, _ id: UUID? = nil) -> Double {
         .reduce(0) { $0 + $1.minutes }
 }
 
+do { // Day ending after midnight (dayEndHour 26 = 2am).
+    let t = ptask("late", 120, due: nyd(fri, 12))
+    let p1 = runPlan(pdata([t]), now: nyd(mon, 23)) { $0.dayEndHour = 26 }
+    check(same(spans(p1), [(nyd(mon, 23), nyd(tue, 0, 30)), (nyd(tue, 0, 40), nyd(tue, 1, 10))]),
+          "plans past midnight when the day ends at 2am")
+    // Hard cap 1h: 23:00–00:00 uses Monday's cap; 00:10–02:00 is still Monday's plan day,
+    // so the rest waits for Tuesday 9:00 (not "a new calendar day at midnight").
+    let p2 = runPlan(pdata([t]), now: nyd(mon, 23)) { $0.dayEndHour = 26; $0.maxHardMinutesPerDay = 60 }
+    check(same(spans(p2), [(nyd(mon, 23), nyd(tue, 0)), (nyd(tue, 9), nyd(tue, 10))]),
+          "after-midnight work counts toward the evening's hard cap")
+    // At 00:30 Monday's window (until 2am) is still open.
+    let p3 = runPlan(pdata([ptask("now", 60, due: nyd(fri, 12))]), now: nyd(tue, 0, 30)) { $0.dayEndHour = 26 }
+    check(same(spans(p3), [(nyd(tue, 0, 30), nyd(tue, 1, 30))]), "yesterday's late window still usable after midnight")
+}
+
 do { // Avoids events + gaps on both sides; respects the day window start.
     let t = ptask("lab", 120, due: nyd(fri, 23, 59))
     let ev = FixedEvent(id: "c", title: "class", start: nyd(mon, 10), end: nyd(mon, 11))

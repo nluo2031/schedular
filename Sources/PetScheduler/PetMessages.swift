@@ -56,7 +56,20 @@ enum PetMessages {
     }
 }
 
+/// Energy and hunger are hidden (DESIGN.md §10, 2026-12-23): the app is an autoplanner with a
+/// pet that motivates you, and stats the app can't really know broke the immersion. The model
+/// and its data are kept; flip this to bring the bars, check-ins and "Why?" back.
+enum PetFeatures {
+    static let showStats = false
+}
+
 extension Store {
+    /// The pet's mood. With stats hidden it stays happy, so it never claims to know you're
+    /// hungry or tired.
+    func petMood(now: Date) -> PetMood {
+        PetFeatures.showStats ? stats(now: now).mood : .fine
+    }
+
     /// Glue: feeds the pure function from live store state. Takes `mood` because callers
     /// have usually just computed stats already.
     func petLine(mood: PetMood, now: Date) -> String {

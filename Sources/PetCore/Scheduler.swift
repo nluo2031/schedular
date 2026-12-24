@@ -5,7 +5,8 @@ import Foundation
 /// How it works:
 ///   1. Sort open tasks: due tasks by deadline (ties: hard before easy, then oldest first),
 ///      then tasks with no due date, oldest first.
-///   2. Free time = each day's [dayStartHour, dayEndHour) window, minus fixed events padded by
+///   2. Free time = each day's [dayStartHour, dayEndHour) window (dayEndHour may pass 24, e.g.
+///      26 = 2am: that time still belongs to the evening's "plan day"), minus fixed events padded by
 ///      `gapMinutes` on both sides, starting no earlier than `now` rounded up to 5 minutes.
 ///   3. Take tasks one at a time, in that order, and put each into the *earliest* free time
 ///      before its deadline, in chunks of at most `maxBlockMinutes`, respecting the daily
@@ -36,10 +37,16 @@ public enum Scheduler {
         let horizonDays = max(0, settings.horizonDays)
         let horizonEnd = calendar.date(byAdding: .day, value: horizonDays, to: today)!
         let gap = max(0, settings.gapMinutes) * 60
+        // A day that ends after midnight (dayEndHour 26 = 2am) owns those small hours: for the
+        // hard-work cap, 1am counts toward the evening before. Shifting times back by the
+        // overflow before taking startOfDay does that; with no overflow nothing changes.
+        let overflow = TimeInterval(max(0, settings.dayEndHour - 24)) * 3600
+        func planDay(_ t: Date) -> Date { calendar.startOfDay(for: t.addingTimeInterval(-overflow)) }
 
-        // --- Free time: day windows minus padded events.
+        // --- Free time: day windows minus padded events. With overflow, yesterday's window can
+        // still be open now (it's 00:30 and the day ends at 2am), so start from day -1.
         var free: [Span] = []
-        for i in 0..<horizonDays {
+        for i in (overflow > 0 ? -1 : 0)..<horizonDays {
             let day = calendar.date(byAdding: .day, value: i, to: today)!
             guard let lo = time(day, hour: settings.dayStartHour, calendar: calendar),
                   let hi = time(day, hour: settings.dayEndHour, calendar: calendar) else { continue }
@@ -54,11 +61,12 @@ public enum Scheduler {
         let difficulty = Dictionary(data.tasks.map { ($0.id, $0.difficulty) }, uniquingKeysWith: { a, _ in a })
         var hardUsed: [Date: Double] = [:]
         for s in data.sessions where difficulty[s.taskID] != .easy { // deleted task → hard, like StatsEngine
-            let end = s.end ?? max(now, s.start)
-            var day = calendar.startOfDay(for: s.start)
+            let start = s.start.addingTimeInterval(-overflow)
+            let end = (s.end ?? max(now, s.start)).addingTimeInterval(-overflow)
+            var day = calendar.startOfDay(for: start)
             while day < end {
                 let next = calendar.date(byAdding: .day, value: 1, to: day)!
-                let lo = max(s.start, day), hi = min(end, next)
+                let lo = max(start, day), hi = min(end, next)
                 if hi > lo { hardUsed[day, default: 0] += hi.timeIntervalSince(lo) / 60 }
                 day = next
             }
@@ -93,7 +101,7 @@ public enum Scheduler {
                     if f.start >= limit { break }
                     let fitMinutes = min(f.end, limit).timeIntervalSince(f.start) / 60
                     var avail = fitMinutes
-                    let day = calendar.startOfDay(for: f.start)
+                    let day = planDay(f.start)
                     if isHard {
                         let capLeft = (settings.maxHardMinutesPerDay - (hardUsed[day] ?? 0)).rounded(.down)
                         if capLeft < min(fitMinutes, remaining, maxBlock) - eps { capBit = true }
@@ -165,10 +173,13 @@ public enum Scheduler {
         return a.id.uuidString < b.id.uuidString
     }
 
-    /// Local time `hour`:00 on `day`; hour 24 (or more) means the start of the next day.
+    /// Local time `hour`:00 on `day`; 24 and up run into the next day (26 = 2am next day).
     static func time(_ day: Date, hour: Int, calendar: Calendar) -> Date? {
-        let h = min(max(hour, 0), 24)
-        if h == 24 { return calendar.date(byAdding: .day, value: 1, to: day) }
+        let h = min(max(hour, 0), 47)
+        if h >= 24 {
+            guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { return nil }
+            return calendar.date(bySettingHour: h - 24, minute: 0, second: 0, of: next)
+        }
         return calendar.date(bySettingHour: h, minute: 0, second: 0, of: day)
     }
 

@@ -12,6 +12,8 @@ struct MenuPanel: View {
     @Environment(Store.self) private var store
     @Environment(Ticker.self) private var ticker
     @Environment(CalendarService.self) private var calendar
+    @AppStorage(AppTheme.storageKey) private var themeRaw = AppTheme.cozy.rawValue
+    @AppStorage(PetPrefs.showInApp) private var showPetInApp = true
 
     var body: some View {
         // Read the ticker here so the whole panel refreshes on each tick. Date() covers
@@ -22,7 +24,11 @@ struct MenuPanel: View {
         // Scrolls once it gets taller than ~640pt, so it still fits on a laptop screen.
         FittedScroll(maxHeight: 640) {
             VStack(alignment: .leading, spacing: 12) {
-                PetHeader(stats: stats, message: store.petLine(mood: stats.mood, now: now))
+                if showPetInApp {
+                    PetHeader(stats: stats, mood: store.petMood(now: now),
+                              message: store.petLine(mood: store.petMood(now: now), now: now))
+                }
+                DaySection(now: now)
                 Divider()
                 NowSection(now: now)
                 TodaySection(now: now)
@@ -32,10 +38,13 @@ struct MenuPanel: View {
                 Divider()
                 AddTaskForm()
                 Divider()
-                CheckInSection()
-                Divider()
+                if PetFeatures.showStats {
+                    CheckInSection()
+                    Divider()
+                }
                 CalendarSection()
                 NotionSection()
+                AppearanceSection()
                 PlanSettingsSection()
                 Divider()
                 Footer()
@@ -43,6 +52,7 @@ struct MenuPanel: View {
             .padding(14)
         }
         .frame(width: 340)
+        .themed(AppTheme(rawValue: themeRaw) ?? .cozy)
         .onAppear { calendar.refresh() }
     }
 }
@@ -52,6 +62,8 @@ struct MainWindowContent: View {
     @Environment(Store.self) private var store
     @Environment(Ticker.self) private var ticker
     @Environment(CalendarService.self) private var calendar
+    @AppStorage(AppTheme.storageKey) private var themeRaw = AppTheme.cozy.rawValue
+    @AppStorage(PetPrefs.showInApp) private var showPetInApp = true
 
     var body: some View {
         let now = max(ticker.now, Date())
@@ -60,13 +72,20 @@ struct MainWindowContent: View {
         HStack(alignment: .top, spacing: 0) {
             FittedScroll(maxHeight: 640) {
                 VStack(alignment: .leading, spacing: 12) {
-                    PetHeader(stats: stats, message: store.petLine(mood: stats.mood, now: now))
+                    if showPetInApp {
+                        PetHeader(stats: stats, mood: store.petMood(now: now),
+                                  message: store.petLine(mood: store.petMood(now: now), now: now))
+                    }
                     Divider()
                     NowSection(now: now)
                     TodaySection(now: now)
                     WarningsSection()
+                    if PetFeatures.showStats {
+                        Divider()
+                        CheckInSection()
+                    }
                     Divider()
-                    CheckInSection()
+                    DaySection(now: now)
                 }
                 .padding(14)
             }
@@ -82,6 +101,7 @@ struct MainWindowContent: View {
                     Divider()
                     CalendarSection()
                     NotionSection()
+                    AppearanceSection()
                     PlanSettingsSection()
                     Divider()
                     Footer()
@@ -90,6 +110,7 @@ struct MainWindowContent: View {
             }
             .frame(width: 360)
         }
+        .themed(AppTheme(rawValue: themeRaw) ?? .cozy)
         .onAppear { calendar.refresh() }
     }
 }
@@ -99,23 +120,32 @@ struct MainWindowContent: View {
 struct PetHeader: View {
     let stats: PetStats
     /// The pet's current speech-bubble line (same one the desktop pet shows).
+    let mood: PetMood
     let message: String
+    @AppStorage(PetSpecies.storageKey) private var speciesRaw = PetSpecies.cat.rawValue
+    @AppStorage(AppTheme.storageKey) private var themeRaw = AppTheme.cozy.rawValue
 
     var body: some View {
+        let species = PetSpecies(rawValue: speciesRaw) ?? .cat
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                Text(Fmt.face(stats.mood)).font(.system(size: 44))
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(Fmt.moodName(stats.mood)).font(.headline)
-                    StatBar(label: "Energy", value: stats.energy, tint: .teal)
-                    StatBar(label: "Hunger", value: stats.hunger, tint: .orange)
+            PetRoomView(species: species, mood: mood)
+                .overlay(Rectangle().strokeBorder((AppTheme(rawValue: themeRaw) ?? .cozy).ink, lineWidth: 2))
+            HStack(alignment: .firstTextBaseline) {
+                Text(species.name).font(.headline)
+                Spacer()
+                if PetFeatures.showStats {
+                    Text(Fmt.moodName(mood).lowercased()).font(.subheadline).foregroundStyle(.secondary)
                 }
+            }
+            if PetFeatures.showStats {
+                StatBar(label: "Energy", value: stats.energy, tint: Color(hex: 0x6E9B5A))
+                StatBar(label: "Hunger", value: stats.hunger, tint: Color(hex: 0xE9A23B))
             }
             Text("“\(message)”")
                 .font(.caption.italic())
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            DisclosureGroup("Why?") {
+            if PetFeatures.showStats { DisclosureGroup("Why?") {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(stats.reasons.enumerated()), id: \.offset) { _, reason in
                         Text("• \(reason)")
@@ -125,7 +155,7 @@ struct PetHeader: View {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .font(.caption)
+            .font(.caption) }
         }
     }
 }

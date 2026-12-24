@@ -133,7 +133,7 @@ struct MenuBarLabel: View {
 
     var body: some View {
         let now = max(ticker.now, Date())
-        let face = Fmt.face(store.stats(now: now).mood)
+        let face = Fmt.face(store.petMood(now: now))
         Group {
             if let s = store.activeSession {
                 Text("\(face) \(Fmt.elapsed(s.minutes(now: now)))")

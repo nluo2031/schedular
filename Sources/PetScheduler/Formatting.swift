@@ -37,6 +37,15 @@ enum Fmt {
     }
 
     /// Wall-clock time without AM/PM: "2:00" (or "14:00" in 24-hour locales).
+    /// Plan-day hours: 9 → "9:00", 24 → "midnight", 26 → "2:00 after midnight".
+    static func hour(_ h: Int) -> String {
+        switch h {
+        case 24: "midnight"
+        case 25...: "\(h - 24):00 after midnight"
+        default: "\(h):00"
+        }
+    }
+
     static func clock(_ date: Date) -> String {
         date.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute())
     }

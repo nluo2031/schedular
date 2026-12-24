@@ -281,10 +281,13 @@ struct PlanSettingsSection: View {
         let s = store.planSettings
         DisclosureGroup("Plan settings") {
             VStack(alignment: .leading, spacing: 6) {
-                Stepper("Day starts: \(s.dayStartHour):00",
-                        value: setting(\.dayStartHour), in: 0...max(0, s.dayEndHour - 1))
-                Stepper("Day ends: \(s.dayEndHour):00",
-                        value: setting(\.dayEndHour), in: min(24, s.dayStartHour + 1)...24)
+                // The day can end after midnight (up to 4am), but must end before it starts again.
+                Stepper("Day starts: \(Fmt.hour(s.dayStartHour))",
+                        value: setting(\.dayStartHour),
+                        in: max(0, s.dayEndHour - 23)...max(max(0, s.dayEndHour - 23), min(23, s.dayEndHour - 1)))
+                Stepper("Day ends: \(Fmt.hour(s.dayEndHour))",
+                        value: setting(\.dayEndHour),
+                        in: (s.dayStartHour + 1)...min(PlanSettings.maxDayEndHour, s.dayStartHour + 23))
                 Stepper("Hard work cap: \(Fmt.duration(s.maxHardMinutesPerDay))/day",
                         value: hardCapHours, in: 0.5...16, step: 0.5)
                 Stepper("Longest block: \(Fmt.duration(s.maxBlockMinutes))",
@@ -353,5 +356,46 @@ struct FittedScroll<Content: View>: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
         .frame(height: min(max(contentHeight, 1), maxHeight))
+    }
+}
+
+// MARK: - Your day (just for you: real numbers, no energy/hunger guesses)
+
+/// Today's measured numbers: when you got up (from Mac idle time, else a 7:00 guess), tracked
+/// hard and easy work, breaks, and class/meeting time from the calendar.
+struct DaySection: View {
+    @Environment(Store.self) private var store
+    let now: Date
+    @AppStorage(AppTheme.storageKey) private var themeRaw = AppTheme.cozy.rawValue
+    private var theme: AppTheme { AppTheme(rawValue: themeRaw) ?? .cozy }
+
+    var body: some View {
+        let f = StatsEngine.features(data: store.data, at: now, events: store.fixedEvents)
+        let measured = store.data.events.contains { $0.kind == .wokeUp && $0.at == f.dayStart }
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Your day").font(.caption).foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                tile("Up since", Fmt.clock(f.dayStart),
+                     measured ? Fmt.duration(f.awakeHours * 60) + " awake" : "a guess: no wake-up seen yet")
+                tile("Hard work", Fmt.duration(f.hardHours * 60), "tracked today")
+                tile("Easy work", Fmt.duration(f.easyHours * 60), "tracked today")
+                tile("Breaks", "\(Int(f.breaks))",
+                     f.busyHours > 0 ? Fmt.duration(f.busyHours * 60) + " in class/meetings" : "from time away")
+            }
+        }
+    }
+
+    private func tile(_ label: String, _ value: String, _ note: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(value).font(.title3.weight(.semibold).monospacedDigit())
+            Text(note).font(.caption2).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.ink.opacity(0.5), lineWidth: 1.5))
+        .foregroundStyle(theme.ink)
+        .accessibilityElement(children: .combine)
     }
 }
